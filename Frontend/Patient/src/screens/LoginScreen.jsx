@@ -1,6 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import { useState } from "react";
 import { login } from "../services/authService";
+import { setPatientAuthHeader } from "../services/paymentService";
 
 const getLoginErrorMessage = (error) => {
   const data = error?.response?.data;
@@ -128,6 +129,12 @@ export default function LoginScreen() {
                       localStorage.setItem("email", response.data.email || identifier);
                       localStorage.setItem("patientId", String(response.data.id));
                       localStorage.setItem("profile", JSON.stringify(profile));
+                      if (response.data.role === "PATIENT") {
+                        setPatientAuthHeader(
+                          response.data.email || identifier,
+                          password,
+                        );
+                      }
 
                       alert(response.data.message);
 

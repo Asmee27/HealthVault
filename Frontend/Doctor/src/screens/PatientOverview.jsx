@@ -1,10 +1,46 @@
 import { useNavigate, useParams } from "react-router-dom";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 
 import Sidebar from "../components/Sidebar";
 
 import ReportItem from "../components/ReportItem";
+import { login } from "../services/authService";
+import {
+  cancelDoctorPaymentRequest,
+  clearDoctorAuthHeader,
+  createDoctorPaymentRequest,
+  extractPaymentErrorMessage,
+  getDoctorAuthHeader,
+  getDoctorPatientPayments,
+  setDoctorAuthHeader,
+  validatePaymentRequestInput,
+} from "../services/paymentService";
+
+const PAYMENT_STATUS_STYLES = {
+  REQUESTED: "bg-amber-100 text-amber-800 border border-amber-200",
+  ORDER_CREATED: "bg-blue-100 text-blue-800 border border-blue-200",
+  PAID: "bg-emerald-100 text-emerald-800 border border-emerald-200",
+  FAILED: "bg-red-100 text-red-800 border border-red-200",
+  CANCELLED: "bg-slate-100 text-slate-600 border border-slate-200",
+};
+
+const formatDateTime = (value) => {
+  if (!value) return null;
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toLocaleString();
+};
+
+const formatRupees = (amountRupees, amountPaise) => {
+  if (amountRupees !== undefined && amountRupees !== null) {
+    return Number(amountRupees).toFixed(2);
+  }
+  if (amountPaise !== undefined && amountPaise !== null) {
+    return (Number(amountPaise) / 100).toFixed(2);
+  }
+  return "0.00";
+};
 
 export default function PatientOverview() {
   const navigate = useNavigate();
@@ -14,6 +50,165 @@ export default function PatientOverview() {
   const [reports, setReports] = useState([]);
   const [prescriptions, setPrescriptions] = useState([]);
   const [activeTab, setActiveTab] = useState("reports");
+
+  const [payments, setPayments] = useState([]);
+  const [paymentsLoading, setPaymentsLoading] = useState(false);
+  const [paymentsError, setPaymentsError] = useState("");
+  const [needsAuthVerify, setNeedsAuthVerify] = useState(false);
+  const [verifyPassword, setVerifyPassword] = useState("");
+  const [verifyingAuth, setVerifyingAuth] = useState(false);
+  const [authVerifyError, setAuthVerifyError] = useState("");
+
+  const [amountRupees, setAmountRupees] = useState("");
+  const [consultationNote, setConsultationNote] = useState("");
+  const [formError, setFormError] = useState("");
+  const [requestSuccess, setRequestSuccess] = useState("");
+  const [submittingPayment, setSubmittingPayment] = useState(false);
+  const [cancellingId, setCancellingId] = useState(null);
+
+  const loadPayments = useCallback(async () => {
+    if (!qrToken) return;
+    if (!getDoctorAuthHeader()) {
+      setNeedsAuthVerify(true);
+      setPaymentsError("");
+      return;
+    }
+
+    setPaymentsLoading(true);
+    setPaymentsError("");
+    setNeedsAuthVerify(false);
+    try {
+      const res = await getDoctorPatientPayments(qrToken);
+      setPayments(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      if (err?.response?.status === 401) {
+        clearDoctorAuthHeader();
+        setNeedsAuthVerify(true);
+      }
+      setPaymentsError(
+        extractPaymentErrorMessage(err, "Failed to load payment history."),
+      );
+    } finally {
+      setPaymentsLoading(false);
+    }
+  }, [qrToken]);
+
+  useEffect(() => {
+    if (getDoctorAuthHeader()) {
+      loadPayments();
+    } else {
+      setNeedsAuthVerify(true);
+    }
+  }, [loadPayments]);
+
+  const handleVerifyDoctorSession = async (e) => {
+    e.preventDefault();
+    setAuthVerifyError("");
+    let doctorProfile = null;
+    try {
+      doctorProfile = JSON.parse(localStorage.getItem("doctor") || "null");
+    } catch {
+      doctorProfile = null;
+    }
+    const identifier =
+      doctorProfile?.email ||
+      localStorage.getItem("email") ||
+      localStorage.getItem("authIdentifier");
+
+    if (!identifier) {
+      setAuthVerifyError("Doctor session not found. Please log in again.");
+      return;
+    }
+    if (!verifyPassword) {
+      setAuthVerifyError("Please enter your doctor account password.");
+      return;
+    }
+
+    setVerifyingAuth(true);
+    try {
+      const res = await login(identifier, verifyPassword);
+      if (res.data?.role !== "DOCTOR") {
+        setAuthVerifyError("Only doctor accounts can access payment requests.");
+        return;
+      }
+      localStorage.setItem("doctor", JSON.stringify(res.data));
+      setDoctorAuthHeader(res.data.email || identifier, verifyPassword);
+      setVerifyPassword("");
+      setNeedsAuthVerify(false);
+      await loadPayments();
+    } catch (err) {
+      setAuthVerifyError(
+        extractPaymentErrorMessage(err, "Invalid password. Please try again."),
+      );
+    } finally {
+      setVerifyingAuth(false);
+    }
+  };
+
+  const handleCreatePaymentRequest = async (e) => {
+    e.preventDefault();
+    setFormError("");
+    setRequestSuccess("");
+
+    const validationError = validatePaymentRequestInput({
+      amountRupees,
+      consultationNote,
+    });
+    if (validationError) {
+      setFormError(validationError);
+      return;
+    }
+
+    setSubmittingPayment(true);
+    try {
+      const res = await createDoctorPaymentRequest({
+        qrToken,
+        amountRupees,
+        consultationNote,
+      });
+      const created = res.data;
+      setPayments((prev) => [created, ...prev]);
+      setAmountRupees("");
+      setConsultationNote("");
+      setRequestSuccess(
+        `Payment request for ₹${formatRupees(created.amountRupees, created.amountPaise)} sent to ${patient.fullName}.`,
+      );
+    } catch (err) {
+      if (err?.response?.status === 401) {
+        clearDoctorAuthHeader();
+        setNeedsAuthVerify(true);
+      }
+      setFormError(
+        extractPaymentErrorMessage(err, "Failed to create payment request."),
+      );
+    } finally {
+      setSubmittingPayment(false);
+    }
+  };
+
+  const handleCancelPayment = async (paymentId) => {
+    setPaymentsError("");
+    setRequestSuccess("");
+    setCancellingId(paymentId);
+    try {
+      const res = await cancelDoctorPaymentRequest(paymentId);
+      const updated = res.data;
+      setPayments((prev) =>
+        prev.map((item) => (item.id === paymentId ? updated : item)),
+      );
+      setRequestSuccess("Payment request cancelled.");
+    } catch (err) {
+      if (err?.response?.status === 401) {
+        clearDoctorAuthHeader();
+        setNeedsAuthVerify(true);
+      }
+      setPaymentsError(
+        extractPaymentErrorMessage(err, "Failed to cancel payment request."),
+      );
+    } finally {
+      setCancellingId(null);
+    }
+  };
   console.log(patient);
   console.log("Prescriptions:", prescriptions);
 
@@ -190,23 +385,41 @@ export default function PatientOverview() {
               >
                 Prescriptions ({prescriptions.length})
               </button>
+
+              <button
+                onClick={() => {
+                  setActiveTab("payments");
+                  if (getDoctorAuthHeader()) {
+                    loadPayments();
+                  }
+                }}
+                className={`px-8 py-4 text-sm font-bold ${
+                  activeTab === "payments"
+                    ? "text-primary border-b-2 border-primary"
+                    : "text-slate-500"
+                }`}
+              >
+                Payments ({payments.length})
+              </button>
             </div>
 
-            <div className="flex flex-col md:flex-row gap-4 items-center justify-between">
-              <div className="relative w-full md:w-96 group">
-                <span className="material-symbols-outlined absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-primary transition-colors">
-                  search
-                </span>
-                <input
-                  type="text"
-                  placeholder="Search medical reports..."
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="w-full bg-surface-container-highest/50 border-none rounded-xl pl-12 pr-4 py-3 focus:ring-2 focus:ring-primary/20 text-sm placeholder:text-slate-400"
-                />
+            {activeTab !== "payments" && (
+              <div className="flex flex-col md:flex-row gap-4 items-center justify-between">
+                <div className="relative w-full md:w-96 group">
+                  <span className="material-symbols-outlined absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-primary transition-colors">
+                    search
+                  </span>
+                  <input
+                    type="text"
+                    placeholder="Search medical reports..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    className="w-full bg-surface-container-highest/50 border-none rounded-xl pl-12 pr-4 py-3 focus:ring-2 focus:ring-primary/20 text-sm placeholder:text-slate-400"
+                  />
+                </div>
+                <div className="flex items-center gap-2 w-full md:w-auto overflow-x-auto pb-2 md:pb-0"></div>
               </div>
-              <div className="flex items-center gap-2 w-full md:w-auto overflow-x-auto pb-2 md:pb-0"></div>
-            </div>
+            )}
 
             {activeTab === "reports" ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -236,7 +449,7 @@ export default function PatientOverview() {
                   </div>
                 ))}
               </div>
-            ) : (
+            ) : activeTab === "prescriptions" ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {prescriptions.map((prescription) => (
                   <div
@@ -269,8 +482,236 @@ export default function PatientOverview() {
                   </div>
                 ))}
               </div>
+            ) : (
+              <div className="space-y-6">
+                {needsAuthVerify ? (
+                  <form
+                    onSubmit={handleVerifyDoctorSession}
+                    className="bg-white rounded-xl shadow-sm p-6 border border-amber-200 space-y-4"
+                  >
+                    <div>
+                      <h3 className="text-lg font-headline font-bold text-slate-900">
+                        Verify Doctor Credentials
+                      </h3>
+                      <p className="text-sm text-slate-600 mt-1">
+                        Confirm your doctor password to create payment requests and view transactions with {patient.fullName}.
+                      </p>
+                    </div>
+                    {authVerifyError && (
+                      <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">
+                        {authVerifyError}
+                      </div>
+                    )}
+                    <div className="flex flex-col sm:flex-row gap-3">
+                      <input
+                        type="password"
+                        value={verifyPassword}
+                        onChange={(e) => setVerifyPassword(e.target.value)}
+                        placeholder="Enter your doctor password"
+                        className="flex-1 rounded-xl border border-slate-200 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20"
+                      />
+                      <button
+                        type="submit"
+                        disabled={verifyingAuth}
+                        className="px-6 py-2.5 rounded-xl bg-primary text-white text-sm font-bold hover:opacity-95 disabled:opacity-60"
+                      >
+                        {verifyingAuth ? "Verifying..." : "Unlock Payments"}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    {/* Request Payment Form */}
+                    <form
+                      onSubmit={handleCreatePaymentRequest}
+                      className="bg-white rounded-xl shadow-sm p-6 border border-gray-200 space-y-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <h3 className="text-lg font-headline font-bold text-slate-900">
+                            Request Consultation Payment
+                          </h3>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            Patient: {patient.fullName} (Health ID: {patient.id})
+                          </p>
+                        </div>
+                      </div>
+
+                      {formError && (
+                        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">
+                          {formError}
+                        </div>
+                      )}
+
+                      {requestSuccess && (
+                        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-800">
+                          {requestSuccess}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div>
+                          <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
+                            Consultation Fee (₹ INR)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            value={amountRupees}
+                            onChange={(e) => setAmountRupees(e.target.value)}
+                            placeholder="e.g. 500.00"
+                            className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20"
+                            required
+                          />
+                        </div>
+
+                        <div className="md:col-span-2">
+                          <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
+                            Consultation Note (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={500}
+                            value={consultationNote}
+                            onChange={(e) => setConsultationNote(e.target.value)}
+                            placeholder="e.g. Post-consultation fee, follow-up review"
+                            className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex justify-end">
+                        <button
+                          type="submit"
+                          disabled={submittingPayment}
+                          className="px-6 py-2.5 rounded-xl bg-primary text-white text-sm font-bold shadow-sm hover:opacity-95 disabled:opacity-60 transition-opacity"
+                        >
+                          {submittingPayment
+                            ? "Sending Request..."
+                            : "Send Payment Request"}
+                        </button>
+                      </div>
+                    </form>
+
+                    {/* Scoped Payment History */}
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-base font-headline font-bold text-slate-900">
+                          Payment History with {patient.fullName}
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={loadPayments}
+                          disabled={paymentsLoading}
+                          className="text-xs font-bold text-primary hover:underline disabled:opacity-50"
+                        >
+                          {paymentsLoading ? "Refreshing..." : "Refresh"}
+                        </button>
+                      </div>
+
+                      {paymentsError && (
+                        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">
+                          {paymentsError}
+                        </div>
+                      )}
+
+                      {paymentsLoading && payments.length === 0 ? (
+                        <div className="bg-white rounded-xl p-8 border border-gray-200 text-center text-sm text-slate-500">
+                          Loading payment history...
+                        </div>
+                      ) : payments.length === 0 ? (
+                        <div className="bg-white rounded-xl p-8 border border-gray-200 text-center text-sm text-slate-500">
+                          No payment requests between you and {patient.fullName} yet.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          {payments.map((payment) => {
+                            const canCancel =
+                              payment.status === "REQUESTED" ||
+                              payment.status === "ORDER_CREATED" ||
+                              payment.status === "FAILED";
+                            const badgeClass =
+                              PAYMENT_STATUS_STYLES[payment.status] ||
+                              "bg-slate-100 text-slate-700";
+
+                            return (
+                              <div
+                                key={payment.id}
+                                className="bg-white rounded-xl shadow-sm p-5 border border-gray-200 flex flex-col justify-between gap-4"
+                              >
+                                <div className="space-y-2">
+                                  <div className="flex items-start justify-between gap-3">
+                                    <div>
+                                      <p className="text-xl font-headline font-extrabold text-slate-900">
+                                        ₹{formatRupees(payment.amountRupees, payment.amountPaise)}{" "}
+                                        <span className="text-xs font-semibold text-slate-500">
+                                          {payment.currency || "INR"}
+                                        </span>
+                                      </p>
+                                      <p className="text-xs text-slate-400">
+                                        Request #{payment.id}
+                                      </p>
+                                    </div>
+                                    <span
+                                      className={`px-3 py-1 rounded-full text-xs font-bold ${badgeClass}`}
+                                    >
+                                      {payment.status}
+                                    </span>
+                                  </div>
+
+                                  {payment.consultationNote && (
+                                    <p className="text-sm text-slate-700">
+                                      {payment.consultationNote}
+                                    </p>
+                                  )}
+
+                                  <div className="text-xs text-slate-500 space-y-1 pt-1">
+                                    <p>
+                                      <b>Requested:</b>{" "}
+                                      {formatDateTime(payment.createdAt) || "—"}
+                                    </p>
+                                    {payment.paidAt && (
+                                      <p className="text-emerald-700">
+                                        <b>Paid:</b>{" "}
+                                        {formatDateTime(payment.paidAt)}
+                                      </p>
+                                    )}
+                                    {payment.failureReason && (
+                                      <p className="text-red-600">
+                                        <b>Failure:</b> {payment.failureReason}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {canCancel && (
+                                  <div className="pt-2 border-t border-slate-100 flex justify-end">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleCancelPayment(payment.id)
+                                      }
+                                      disabled={cancellingId === payment.id}
+                                      className="px-4 py-1.5 rounded-lg border border-red-200 text-red-700 text-xs font-bold hover:bg-red-50 disabled:opacity-50"
+                                    >
+                                      {cancellingId === payment.id
+                                        ? "Cancelling..."
+                                        : "Cancel Request"}
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
             )}
-            {filteredReports.length === 0 && (
+            {activeTab === "reports" && filteredReports.length === 0 && (
               <div className="col-span-2 text-center text-gray-500 py-8">
                 No reports found.
               </div>

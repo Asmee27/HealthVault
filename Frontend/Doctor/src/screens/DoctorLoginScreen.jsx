@@ -1,6 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import { useState } from "react";
 import { login } from "../services/authService";
+import { setDoctorAuthHeader } from "../services/paymentService";
 
 const getLoginErrorMessage = (error) => {
   const data = error?.response?.data;
@@ -147,6 +148,10 @@ export default function DoctorLoginScreen() {
                       localStorage.setItem(
                         "doctor",
                         JSON.stringify(response.data),
+                      );
+                      setDoctorAuthHeader(
+                        response.data.email || identifier,
+                        password,
                       );
 
                       navigate("/scan-patient-id");

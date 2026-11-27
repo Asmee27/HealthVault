@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import TopAppBar from "../components/TopAppBar";
 import BottomNavBar from "../components/BottomNavBar";
 import { getProfile, updateProfile } from "../services/profileService";
+import { clearPatientAuthHeader } from "../services/paymentService";
 
 const formatDateForInput = (dateValue) => {
   if (!dateValue) {
@@ -307,7 +308,9 @@ export default function ProfileScreen() {
               onClick={() => {
                 localStorage.removeItem("authIdentifier");
                 localStorage.removeItem("email");
+                localStorage.removeItem("patientId");
                 localStorage.removeItem("profile");
+                clearPatientAuthHeader();
                 navigate("/login");
               }}
               className="w-full flex items-center justify-between px-6 py-4 hover:bg-error-container/20 transition-colors group text-error"

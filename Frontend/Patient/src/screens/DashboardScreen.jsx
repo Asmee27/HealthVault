@@ -169,6 +169,33 @@ export default function DashboardScreen() {
           </div>
         </section>
 
+        {/* Consultation Payments Card */}
+        <section className="mb-10">
+          <div
+            onClick={() => navigate("/payments")}
+            className="bg-surface-container-lowest rounded-2xl p-6 clinical-shadow border border-outline-variant/10 hover:bg-primary/5 cursor-pointer transition-all duration-300 flex items-center justify-between gap-4"
+          >
+            <div className="flex items-center gap-4">
+              <div className="w-12 h-12 rounded-2xl bg-primary-fixed/30 text-primary flex items-center justify-center">
+                <span className="material-symbols-outlined text-2xl">
+                  payments
+                </span>
+              </div>
+              <div>
+                <h2 className="font-headline font-bold text-lg text-primary">
+                  Consultation Payments
+                </h2>
+                <p className="text-xs text-on-surface-variant mt-0.5">
+                  View pending doctor payment requests and Razorpay receipts
+                </p>
+              </div>
+            </div>
+            <span className="px-4 py-2 rounded-xl bg-primary text-on-primary text-xs font-bold shrink-0">
+              View Payments
+            </span>
+          </div>
+        </section>
+
         {/* Emergency Information */}
         <section className="mb-12">
           <div className="bg-surface-container-lowest rounded-[1.75rem] p-8 border border-error/5 clinical-shadow">
